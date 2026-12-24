@@ -1,0 +1,16 @@
+# Fixture modelled on the rules in awwwards.com/robots.txt (Dec 2026).
+Sitemap: https://www.awwwards.com/sitemap.xml
+
+User-agent: *
+Disallow: /feed
+Disallow: /vote/
+Disallow: /gallery/
+Disallow: /search-websites
+Disallow: *favourites?page
+Disallow: /inspiration/search
+Disallow: /websites/?
+Disallow: /*/likes$
+Disallow: /elements/*
+
+User-agent: SiteSucker
+Disallow: /
