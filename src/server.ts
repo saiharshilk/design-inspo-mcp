@@ -168,7 +168,7 @@ export function createServer(deps: ServerDeps = {}): { server: McpServer; close:
       title: "Analyze a live site's design",
       description:
         "Open a public http(s) URL in headless Chromium (desktop 1440x900 and mobile 390x844). Returns both " +
-        "screenshots as images plus measured fonts, type scale, colours, spacing, layout and animation libraries. " +
+        "viewport screenshots as JPEG images plus measured fonts, type scale, colours, spacing, layout and animation libraries. " +
         "Localhost, private, link-local and other non-public addresses are refused, including after redirects.",
       inputSchema: {
         url: z.string().min(8).max(2048).describe("Public http(s) URL of the live site (not the Awwwards page)"),
@@ -190,10 +190,17 @@ export function createServer(deps: ServerDeps = {}): { server: McpServer; close:
           { type: "text", text: json({ ...summary, note: UNTRUSTED_NOTE, originality: ORIGINALITY_RULES }) },
         ];
         if (include_screenshots) {
-          content.push({ type: "text", text: `Desktop screenshot (1440x900 viewport) of ${a.finalUrl}:` });
-          content.push({ type: "image", data: a.desktop.screenshot.base64, mimeType: "image/jpeg" });
-          content.push({ type: "text", text: `Mobile screenshot (390x844 viewport @2x) of ${a.finalUrl}:` });
-          content.push({ type: "image", data: a.mobile.screenshot.base64, mimeType: "image/jpeg" });
+          for (const [label, v] of [
+            ["Desktop screenshot (1440x900 viewport)", a.desktop],
+            ["Mobile screenshot (390x844 viewport)", a.mobile],
+          ] as const) {
+            if (v.screenshot) {
+              content.push({ type: "text", text: `${label} of ${a.finalUrl}:` });
+              content.push({ type: "image", data: v.screenshot.base64, mimeType: v.screenshot.mimeType });
+            } else {
+              content.push({ type: "text", text: `${label}: ${v.screenshotError ?? "unavailable"}` });
+            }
+          }
         }
         return { content };
       }),
@@ -246,7 +253,7 @@ export function createServer(deps: ServerDeps = {}): { server: McpServer; close:
               },
               evidence: summary,
             });
-            if (include_screenshots) {
+            if (include_screenshots && a.desktop.screenshot) {
               images.push({ type: "text", text: `Reference ${references.length} desktop screenshot: ${a.finalUrl}` });
               images.push({ type: "image", data: a.desktop.screenshot.base64, mimeType: "image/jpeg" });
             }

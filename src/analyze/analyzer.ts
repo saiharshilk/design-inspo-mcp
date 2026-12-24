@@ -28,11 +28,15 @@ export interface AnalyzerOptions {
   upstream?: Upstream;
   navigationTimeoutMs?: number;
   settleMs?: number;
+  /** Max wait for network idle after load (preloaders). */
+  networkIdleMs?: number;
   launch?: () => Promise<Browser>;
 }
 
 export interface ViewportResult {
-  screenshot: { mimeType: "image/jpeg"; base64: string; width: number; height: number };
+  /** Missing when the screenshot could not be taken in time (data is still returned). */
+  screenshot?: { mimeType: "image/jpeg"; base64: string; width: number; height: number };
+  screenshotError?: string;
   data: ExtractResult;
 }
 
@@ -54,6 +58,7 @@ export class Analyzer {
   private readonly upstream: Upstream;
   private readonly navTimeout: number;
   private readonly settleMs: number;
+  private readonly networkIdleMs: number;
   private readonly launch: () => Promise<Browser>;
   private browser?: Promise<Browser>;
 
@@ -61,7 +66,8 @@ export class Analyzer {
     this.resolver = opts.resolver ?? systemResolver;
     this.upstream = opts.upstream ?? (async () => "native");
     this.navTimeout = opts.navigationTimeoutMs ?? 30_000;
-    this.settleMs = opts.settleMs ?? 2_500;
+    this.settleMs = opts.settleMs ?? 3_000;
+    this.networkIdleMs = opts.networkIdleMs ?? 12_000;
     this.launch =
       opts.launch ??
       (() =>
@@ -253,25 +259,33 @@ export class Analyzer {
         throw new UserFacingError(`${url} answered HTTP ${response.status()}; nothing to analyze.`);
       }
       await page.waitForLoadState("load", { timeout: 15_000 }).catch(() => undefined);
+      // Award sites often show a preloader; give assets a chance to finish (capped),
+      // then let intro animations settle before measuring.
+      await page.waitForLoadState("networkidle", { timeout: this.networkIdleMs }).catch(() => undefined);
       await page.waitForTimeout(this.settleMs);
       const finalUrl = page.url();
       // Re-check where we ended up (client-side redirects are routed too, but be explicit).
       await assertPublicUrl(finalUrl, this.resolver);
 
-      const shot = await page.screenshot({ type: "jpeg", quality: mobile ? 50 : 60, fullPage: false, timeout: 15_000 });
+      // Measure first (fast), then screenshot. Pages with busy WebGL canvases can make
+      // screenshots slow; capture at CSS pixel scale and never let a slow one fail the call.
       const data = (await page.evaluate(extractDesign)) as ExtractResult;
-      return {
-        finalUrl,
-        result: {
-          screenshot: {
-            mimeType: "image/jpeg",
-            base64: shot.toString("base64"),
-            width: viewport.width * (mobile ? 2 : 1),
-            height: viewport.height * (mobile ? 2 : 1),
-          },
-          data,
-        },
-      };
+      let screenshot: ViewportResult["screenshot"];
+      let screenshotError: string | undefined;
+      try {
+        const shot = await page.screenshot({
+          type: "jpeg",
+          quality: mobile ? 55 : 60,
+          fullPage: false,
+          scale: "css",
+          animations: "disabled",
+          timeout: 30_000,
+        });
+        screenshot = { mimeType: "image/jpeg", base64: shot.toString("base64"), width: viewport.width, height: viewport.height };
+      } catch (e) {
+        screenshotError = `screenshot unavailable: ${(e as Error).message.split("\n")[0]}`;
+      }
+      return { finalUrl, result: { screenshot, screenshotError, data } };
     } finally {
       await ctx.close().catch(() => undefined);
     }

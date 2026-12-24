@@ -67,7 +67,7 @@ export function summarizeAnalysis(a: SiteAnalysis) {
       background: d.colors.background,
       border: d.colors.border,
       cssVariables_untrustedNames: d.colors.cssVariables,
-      mainTextOnMainBackgroundContrast: textMain && bgMain ? contrastRatio(textMain, bgMain) : null,
+      mostCommonTextVsLargestBackgroundContrast_heuristic: textMain && bgMain ? contrastRatio(textMain, bgMain) : null,
       theme: lum(bgMain ?? "#FFFFFF") < 0.2 ? "dark" : "light",
     },
     spacing: d.spacing,
@@ -78,6 +78,7 @@ export function summarizeAnalysis(a: SiteAnalysis) {
       documentHeightMobilePx: m.meta.docHeight,
     },
     motion: d.motion,
+    screenshotNotes: [a.desktop.screenshotError, a.mobile.screenshotError].filter(Boolean),
     networkNotes: {
       blockedNonPublicRequests: a.blockedRequests,
       failedRequests: a.failedRequests,
