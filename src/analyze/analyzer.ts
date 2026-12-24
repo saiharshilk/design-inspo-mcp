@@ -1,4 +1,4 @@
-import { chromium, type Browser, type BrowserContext, type Route } from "playwright";
+import { chromium, type Browser, type BrowserContext } from "playwright";
 import { BlockedUrlError, UserFacingError } from "../errors.js";
 import { assertPublicUrl, systemResolver, type Resolver } from "../security/urlGuard.js";
 import { USER_AGENT } from "../version.js";
@@ -16,10 +16,12 @@ export interface UpstreamResponse {
   body: Buffer;
 }
 /**
- * Network seam for the browser. Production uses Playwright's route.fetch (no redirect
- * following, so every hop is re-checked). Tests inject local fixtures here.
+ * Network seam for the browser. Returns ONE hop (never follows redirects).
+ * "native" means: use Playwright's request API for this hop. Tests inject fixtures here.
  */
-export type Upstream = (req: UpstreamRequest, route: Route) => Promise<UpstreamResponse | "native">;
+export type Upstream = (req: UpstreamRequest) => Promise<UpstreamResponse | "native">;
+
+const MAX_REDIRECTS = 10;
 
 export interface AnalyzerOptions {
   resolver?: Resolver;
@@ -96,6 +98,7 @@ export class Analyzer {
     mobile: boolean,
     blocked: string[],
     failed: { n: number },
+    resolveMain: { fn?: (url: string) => Promise<{ finalUrl: string; status: number }> },
   ): Promise<BrowserContext> {
     const ctx = await browser.newContext({
       viewport,
@@ -133,37 +136,73 @@ export class Analyzer {
       return hostOk.get(origin)!;
     };
 
+    // One network hop, never following redirects.
+    const hop = async (req: UpstreamRequest): Promise<UpstreamResponse> => {
+      const injected = await this.upstream(req);
+      if (injected !== "native") return injected;
+      const res = await ctx.request.fetch(req.url, {
+        method: req.method,
+        headers: req.headers,
+        data: req.postData ?? undefined,
+        maxRedirects: 0,
+        timeout: this.navTimeout,
+        failOnStatusCode: false,
+      });
+      const headers = { ...res.headers() };
+      // The body we hand back is already decoded.
+      delete headers["content-encoding"];
+      delete headers["content-length"];
+      return { status: res.status(), headers, body: await res.body() };
+    };
+
+    /**
+     * Follows redirects ourselves, checking every hop against the URL guard. The browser
+     * only ever receives the final non-redirect response, so Chromium never follows a
+     * redirect on its own (it would not pass through this handler if it did).
+     */
+    const follow = async (first: UpstreamRequest): Promise<{ finalUrl: string; res: UpstreamResponse }> => {
+      let req = first;
+      for (let i = 0; i <= MAX_REDIRECTS; i++) {
+        if (!(await isAllowed(req.url))) {
+          if (blocked.length < 20) blocked.push(i === 0 ? req.url.slice(0, 200) : `redirect -> ${req.url.slice(0, 200)}`);
+          throw new BlockedUrlError(first.url, `it leads to the non-public address ${req.url.slice(0, 200)}`);
+        }
+        const res = await hop(req);
+        const loc = res.status >= 300 && res.status < 400 ? res.headers["location"] ?? res.headers["Location"] : undefined;
+        if (!loc) return { finalUrl: req.url, res };
+        const next = new URL(loc, req.url).toString();
+        const keepBody = res.status === 307 || res.status === 308;
+        req = {
+          url: next,
+          method: keepBody ? req.method : "GET",
+          headers: req.headers,
+          postData: keepBody ? req.postData : null,
+        };
+      }
+      throw new UserFacingError(`Too many redirects starting at ${first.url}`);
+    };
+
+    const prefetched = new Map<string, UpstreamResponse>();
+    resolveMain.fn = async (url: string) => {
+      const { finalUrl, res } = await follow({ url, method: "GET", headers: {}, postData: null });
+      prefetched.set(finalUrl, res);
+      return { finalUrl, status: res.status };
+    };
+
     await ctx.route("**/*", async (route) => {
       const req = route.request();
       const url = req.url();
-      if (!(await isAllowed(url))) {
-        if (blocked.length < 20) blocked.push(url.slice(0, 200));
-        return route.abort("blockedbyclient");
-      }
       try {
-        const up = await this.upstream(
-          { url, method: req.method(), headers: req.headers(), postData: req.postDataBuffer() },
-          route,
-        );
-        if (up !== "native") {
-          return await route.fulfill({ status: up.status, headers: up.headers, body: up.body });
+        const pre = prefetched.get(url);
+        if (pre && req.isNavigationRequest()) {
+          prefetched.delete(url);
+          return await route.fulfill({ status: pre.status, headers: pre.headers, body: pre.body });
         }
-        const res = await route.fetch({ maxRedirects: 0, timeout: this.navTimeout });
-        const status = res.status();
-        if (status >= 300 && status < 400) {
-          const loc = res.headers()["location"];
-          if (loc) {
-            const next = new URL(loc, url).toString();
-            if (!(await isAllowed(next))) {
-              if (blocked.length < 20) blocked.push(`${url} -> ${next}`.slice(0, 300));
-              return await route.abort("blockedbyclient");
-            }
-          }
-        }
-        return await route.fulfill({ response: res });
-      } catch {
-        failed.n++;
-        return route.abort("failed").catch(() => undefined);
+        const { res } = await follow({ url, method: req.method(), headers: req.headers(), postData: req.postDataBuffer() });
+        return await route.fulfill({ status: res.status, headers: res.headers, body: res.body });
+      } catch (e) {
+        if (!(e instanceof BlockedUrlError)) failed.n++;
+        return route.abort(e instanceof BlockedUrlError ? "blockedbyclient" : "failed").catch(() => undefined);
       }
     });
     await ctx.routeWebSocket(/.*/, async (ws) => {
@@ -185,14 +224,24 @@ export class Analyzer {
     blocked: string[],
     failed: { n: number },
   ): Promise<{ result: ViewportResult; finalUrl: string }> {
-    const ctx = await this.guardedContext(browser, viewport, mobile, blocked, failed);
+    const resolveMain: { fn?: (url: string) => Promise<{ finalUrl: string; status: number }> } = {};
+    const ctx = await this.guardedContext(browser, viewport, mobile, blocked, failed, resolveMain);
     try {
+      // Resolve the main document's redirect chain first (every hop checked), then
+      // navigate straight to the final URL so the page has the right base URL.
+      let target: string;
+      try {
+        target = (await resolveMain.fn!(url)).finalUrl;
+      } catch (e) {
+        if (e instanceof UserFacingError) throw e;
+        throw new UserFacingError(`Could not load ${url}: ${(e as Error).message.split("\n")[0]}`);
+      }
       const page = await ctx.newPage();
       page.on("dialog", (d) => void d.dismiss().catch(() => undefined));
       page.on("popup", (p) => void p.close().catch(() => undefined));
       let response;
       try {
-        response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: this.navTimeout });
+        response = await page.goto(target, { waitUntil: "domcontentloaded", timeout: this.navTimeout });
       } catch (e) {
         const msg = (e as Error).message.split("\n")[0] ?? "";
         if (/ERR_BLOCKED_BY_CLIENT/.test(msg)) {
