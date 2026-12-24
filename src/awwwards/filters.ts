@@ -83,6 +83,8 @@ export interface ListingPlan {
   clientFilters: { kind: "category" | "tag" | "technology" | "award"; value: string }[];
   /** Normalised colour, when one was asked for. */
   color?: string;
+  /** Filters that could not be applied, with the reason. */
+  ignored?: string[];
 }
 
 /**
@@ -111,9 +113,20 @@ export function planListing(f: SearchFilters): ListingPlan {
     return { path: "/websites/", pathFilter: "none (latest honoured sites)", clientFilters: [], color };
   }
   const [first, ...rest] = candidates;
+  const ignored: string[] = [];
   for (const c of rest) {
-    if (c.kind === "color") continue; // colour is only knowable from the listing URL
+    if (c.kind === "color") {
+      // Colour is only knowable from the listing URL, which already holds the award filter.
+      ignored.push(`color=${c.value} (Awwwards can only filter colour through the URL, which is already used by ${first!.kind})`);
+      continue;
+    }
     client.push({ kind: c.kind, value: c.value });
   }
-  return { path: `/websites/${first!.segment}/`, pathFilter: `${first!.kind}=${first!.value}`, clientFilters: client, color };
+  return {
+    path: `/websites/${first!.segment}/`,
+    pathFilter: `${first!.kind}=${first!.value}`,
+    clientFilters: client,
+    color,
+    ...(ignored.length ? { ignored } : {}),
+  };
 }

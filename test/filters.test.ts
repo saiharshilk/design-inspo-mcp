@@ -33,6 +33,8 @@ test("planListing: one filter per path with priority award > color > technology 
     { kind: "category", value: "Portfolio" },
     { kind: "tag", value: "Minimal" },
   ]);
+  assert.match(p.ignored![0]!, /^color=#1981C8 \(Awwwards can only filter colour through the URL/);
+  assert.equal(planListing({ color: "#49abe8", tag: "Minimal" }).ignored, undefined);
   assert.equal(planListing({ color: "#49abe8", tag: "Minimal" }).path, "/websites/%2349ABE8/");
   assert.equal(planListing({ technology: "Three.js", category: "Portfolio" }).path, "/websites/three-js/");
   assert.equal(planListing({ category: "Portfolio", tag: "Minimal" }).path, "/websites/portfolio/");

@@ -118,6 +118,7 @@ export function createServer(deps: ServerDeps = {}): { server: McpServer; close:
           appliedOnAwwwards: plan.pathFilter,
           appliedLocally: plan.clientFilters.map((f) => `${f.kind}=${f.value}`),
           colorSwatch: plan.color ? `#${plan.color}` : undefined,
+          ignoredFilters: plan.ignored,
           scannedOnPage: scanned,
           returned: results.length,
           fromCache: page.fromCache,
