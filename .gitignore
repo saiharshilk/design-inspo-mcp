@@ -1,0 +1,16 @@
+node_modules/
+dist/
+coverage/
+.cache/
+*.log
+.DS_Store
+# never commit scraped pages, screenshots or site assets
+scraped/
+screenshots/
+*.png
+*.jpg
+*.jpeg
+*.webp
+.env
+.env.*
+build-test/
