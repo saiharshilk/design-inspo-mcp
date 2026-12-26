@@ -42,3 +42,14 @@ Defaults chosen while building this unattended (2026-12-24), with the reason for
 
 25. **Commit identity:** the local git config held a personal email address. To keep it out of a public history, this repo uses a repo-local GitHub noreply address (`<id>+saiharshilk@users.noreply.github.com`). Global git config was not changed.
 26. **Repository:** `saiharshilk/design-inspo-mcp` (the name was free), public, MIT.
+
+## Component libraries (0.2.0, 2026-12-26)
+
+27. **Separate tools.** beUI, HorizonX, affectUI and OriginKit list components, not award-winning sites, so they get `search_components` and `get_component` instead of being mixed into `search_inspiration`. The `inspired_build` prompt uses both.
+28. **Machine-readable indexes only.** beUI's `/r` and sitemap, affectUI's `llms.txt`, HorizonX's sitemaps, OriginKit's sitemap. These are published for tools, are far smaller than crawling pages, and are less likely to break.
+29. **OriginKit is limited to its sitemap** plus one page's metadata on request. Its terms forbid to "scrape, bulk-download, or systematically extract the library outside the intended interfaces", and its robots.txt carries `Content-Signal: search=yes,ai-train=no,use=reference`. So the server returns links and short descriptions, and does not read its category pages.
+30. **HorizonX:** its terms bar automated collection of paid content but allow visits to public pages. Only public titles, categories and links are read.
+31. **No source code.** Results give the official install command (beUI, free affectUI items) or point to the library's page and MCP server. Install slugs are checked against a strict pattern before they go into a command. When one beUI page has several variants, all their commands are listed instead of guessing one.
+32. **One client per site.** `src/siteClient.ts` holds the robots, rate-limit, cache and block-stop logic that was in the Awwwards client. Libraries are read in parallel, each at most once per 2 s. The response cap went from 5 to 10 MB because HorizonX's image sitemap is about 3 MB.
+33. **Results alternate between libraries**, so one with richer descriptions does not push out the others. If one library fails, the rest are still returned and the failure is listed.
+34. **`analyze_site` and `design_brief`** also check these libraries' robots.txt before opening their pages.
