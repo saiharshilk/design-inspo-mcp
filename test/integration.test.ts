@@ -11,6 +11,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Analyzer, type Upstream, type UpstreamResponse } from "../src/analyze/analyzer.js";
 import { AwwwardsClient } from "../src/awwwards/client.js";
 import { DiskCache } from "../src/cache.js";
+import { Libraries } from "../src/libraries/library.js";
 import { RateLimiter } from "../src/rateLimiter.js";
 import { createServer } from "../src/server.js";
 import type { Resolver } from "../src/security/urlGuard.js";
@@ -24,6 +25,25 @@ const awwwards = fixtureFetcher({
   [`${O}/websites/portfolio/`]: { body: fixture("listing.html") },
   [`${O}/websites/changed/`]: { body: fixture("listing-changed.html") },
   [`${O}/sites/alpha-studio`]: { body: fixture("site.html") },
+});
+
+const ALLOW_ALL = "User-agent: *\nAllow: /\n";
+const libs = fixtureFetcher({
+  "https://beui.dev/robots.txt": { body: "User-agent: *\nAllow: /\nDisallow: /api/\n" },
+  "https://beui.dev/r": { body: fixture("beui-index.json") },
+  "https://beui.dev/sitemap.xml": { body: fixture("beui-sitemap.xml") },
+  "https://www.affectui.com/robots.txt": { body: "User-agent: *\nDisallow: /screens/*/full\n" },
+  "https://www.affectui.com/llms.txt": { body: fixture("affectui-llms.txt") },
+  "https://horizonx.so/robots.txt": { body: ALLOW_ALL },
+  "https://horizonx.so/sitemap-images.xml": { body: fixture("horizonx-images.xml") },
+  "https://horizonx.so/sitemap-products-code.xml": { body: fixture("horizonx-code.xml") },
+  "https://horizonx.so/sitemap-products-icons.xml": { body: fixture("horizonx-icons.xml") },
+  ...Object.fromEntries(
+    ["ui-ux", "shaders", "design-systems", "vibe-coding"].map((c) => [`https://horizonx.so/sitemap-products-${c}.xml`, { body: fixture("horizonx-other.xml") }]),
+  ),
+  "https://www.originkit.dev/robots.txt": { body: ALLOW_ALL },
+  "https://www.originkit.dev/sitemap.xml": { body: fixture("originkit-sitemap.xml") },
+  "https://www.originkit.dev/components/shine-button": { body: fixture("component-page.html") },
 });
 
 // Fake DNS: *.example hosts are "public" except internal.example.
@@ -58,7 +78,8 @@ let close: () => Promise<void>;
 before(async () => {
   const aw = new AwwwardsClient({ fetcher: awwwards.fetcher, cache: new DiskCache(tempDir()), limiter: new RateLimiter(0) });
   const analyzer = new Analyzer({ resolver, upstream, settleMs: 200, navigationTimeoutMs: 20_000 });
-  const s = createServer({ client: aw, analyzer });
+  const libraries = new Libraries(() => ({ fetcher: libs.fetcher, cache: new DiskCache(tempDir()), limiter: new RateLimiter(0) }));
+  const s = createServer({ client: aw, analyzer, libraries });
   close = s.close;
   const [ct, st] = InMemoryTransport.createLinkedPair();
   await s.server.connect(st);
@@ -78,9 +99,9 @@ const call = async (name: string, args: Record<string, unknown>) => {
 };
 const firstJson = (c: Content) => JSON.parse(c[0]!.text!);
 
-test("lists the four tools and the prompt", async () => {
+test("lists the six tools and the prompt", async () => {
   const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-  assert.deepEqual(tools, ["analyze_site", "design_brief", "get_site", "search_inspiration"]);
+  assert.deepEqual(tools, ["analyze_site", "design_brief", "get_component", "get_site", "search_components", "search_inspiration"]);
   const prompts = (await client.listPrompts()).prompts.map((p) => p.name);
   assert.deepEqual(prompts, ["inspired_build"]);
 });
@@ -210,6 +231,84 @@ test("design_brief returns evidence, patterns, credits and originality instructi
   assert.match(instructions, /Credits/);
 });
 
+test("search_components searches all four libraries and credits them", async () => {
+  const r = await call("search_components", { query: "button" });
+  assert.equal(r.isError, false, r.content[0]?.text);
+  const out = firstJson(r.content);
+  assert.deepEqual(out.failures, []);
+  assert.deepEqual(out.searched.map((s: { library: string }) => s.library), ["beUI", "HorizonX", "affectUI", "OriginKit"]);
+  assert.deepEqual(out.results.slice(0, 4).map((x: { library: string; name: string }) => `${x.library}: ${x.name}`), [
+    "beUI: Pull Button",
+    "HorizonX: Soft Button & Glow",
+    "affectUI: Run Button",
+    "OriginKit: Shine Button",
+  ]);
+  assert.ok(out.results.every((x: { url: string; keywords?: unknown }) => x.url.startsWith("https://") && x.keywords === undefined));
+  assert.match(out.usage, /official command/);
+  assert.match(out.credit, /beUI, HorizonX, affectUI or OriginKit/);
+});
+
+test("search_components filters by library, category and price", async () => {
+  const icons = firstJson((await call("search_components", { libraries: ["horizonx"], category: "icons" })).content);
+  assert.deepEqual(icons.results.map((x: { slug: string }) => x.slug), ["arrow-left"]);
+  const free = firstJson((await call("search_components", { libraries: ["affectui", "originkit"], free_only: true })).content);
+  assert.deepEqual(free.results.map((x: { slug: string }) => x.slug), ["run-button"]);
+  const none = firstJson((await call("search_components", { query: "zebra" })).content);
+  assert.equal(none.returned, 0);
+  assert.match(none.note, /Nothing matched/);
+});
+
+test("search_components keeps working when one library fails, and errors when all do", async () => {
+  const broken = fixtureFetcher({
+    "https://beui.dev/robots.txt": { body: ALLOW_ALL },
+    "https://beui.dev/r": { status: 403, body: "no" },
+    "https://www.affectui.com/robots.txt": { body: ALLOW_ALL },
+    "https://www.affectui.com/llms.txt": { body: fixture("affectui-llms.txt") },
+  });
+  const s = createServer({
+    libraries: new Libraries(() => ({ fetcher: broken.fetcher, cache: new DiskCache(tempDir()), limiter: new RateLimiter(0) })),
+  });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await s.server.connect(st);
+  const c = new Client({ name: "t", version: "0" });
+  await c.connect(ct);
+  try {
+    const partial = (await c.callTool({ name: "search_components", arguments: { libraries: ["beui", "affectui"] } })) as { content: Content };
+    const out = firstJson(partial.content);
+    assert.equal(out.results.length, 3);
+    assert.equal(out.failures[0].library, "beUI");
+    assert.match(out.failures[0].error, /beUI appears to be blocking.*stopped contacting beui\.dev/s);
+    const all = await c.callTool({ name: "search_components", arguments: { libraries: ["beui"] } });
+    assert.equal(all.isError, true);
+    // The block is remembered: beUI was asked once and not again.
+    assert.equal(broken.calls.filter((x) => x.url === "https://beui.dev/r").length, 1);
+  } finally {
+    await c.close();
+    await s.close();
+  }
+});
+
+test("get_component returns metadata without source code and rejects other URLs", async () => {
+  const r = await call("get_component", { url: "https://originkit.dev/components/shine-button" });
+  assert.equal(r.isError, false, r.content[0]?.text);
+  const out = firstJson(r.content);
+  assert.equal(out.library, "OriginKit");
+  assert.equal(out.url, "https://www.originkit.dev/components/shine-button");
+  assert.equal(out.description, "A glare sweeps across the button on hover.");
+  assert.ok(!r.content[0]!.text!.includes("secretSource"));
+  for (const url of ["https://evil.example/components/x", "https://beui.dev/api/secret", "https://horizonx.so/admin/x"]) {
+    const bad = await call("get_component", { url });
+    assert.equal(bad.isError, true, url);
+    assert.match(bad.content[0]!.text!, /not a component page/, url);
+  }
+});
+
+test("analyze_site respects the libraries' robots.txt", async () => {
+  const r = await call("analyze_site", { url: "https://www.affectui.com/screens/agent-inbox/full" });
+  assert.equal(r.isError, true);
+  assert.match(r.content[0]!.text!, /robots\.txt on affectui\.com disallows/);
+});
+
 test("design_brief validates the number of URLs", async () => {
   const r = await call("design_brief", { project: "x project", urls: ["https://a.example/"] });
   assert.equal(r.isError, true);
@@ -218,7 +317,7 @@ test("design_brief validates the number of URLs", async () => {
 test("inspired_build prompt chains the tools", async () => {
   const p = await client.getPrompt({ name: "inspired_build", arguments: { project: "a bakery site", category: "Food & Drink" } });
   const text = (p.messages[0]!.content as { text: string }).text;
-  for (const step of ["search_inspiration", "get_site", "design_brief", "ORIGINAL", "credits"]) assert.match(text, new RegExp(step));
+  for (const step of ["search_inspiration", "get_site", "design_brief", "search_components", "get_component", "ORIGINAL", "credits"]) assert.match(text, new RegExp(step));
   assert.match(text, /category: "Food & Drink"/);
 });
 

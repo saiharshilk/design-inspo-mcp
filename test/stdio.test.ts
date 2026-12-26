@@ -18,7 +18,7 @@ test("stdio server starts and lists tools and prompts", async () => {
   await client.connect(transport);
   try {
     const tools = (await client.listTools()).tools;
-    assert.deepEqual(tools.map((t) => t.name).sort(), ["analyze_site", "design_brief", "get_site", "search_inspiration"]);
+    assert.deepEqual(tools.map((t) => t.name).sort(), ["analyze_site", "design_brief", "get_component", "get_site", "search_components", "search_inspiration"]);
     const search = tools.find((t) => t.name === "search_inspiration")!;
     assert.ok(search.inputSchema.properties && "award" in search.inputSchema.properties);
     assert.equal((await client.listPrompts()).prompts[0]!.name, "inspired_build");

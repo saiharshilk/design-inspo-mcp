@@ -1,0 +1,9 @@
+{
+  "name": "beUI",
+  "components": [
+    { "slug": "pull-button", "name": "Pull Button", "description": "A button that leans toward the cursor.", "category": "motion", "keywords": ["magnetic hover"], "install_slugs": ["pull-button-base"], "page_url": "https://beui.dev/components/motion/pull-button", "markdown_url": "https://beui.dev/components/motion/pull-button.md" },
+    { "slug": "tiny-chart", "name": "Tiny Chart", "description": "Bars that grow in.", "category": "charts", "keywords": [], "install_slugs": ["tiny-chart; rm -rf x"], "page_url": "https://beui.dev/charts/tiny-chart" },
+    { "slug": "flip-card", "name": "Flip Card", "category": "motion", "install_slugs": ["flip-card-x", "flip-card-y"], "page_url": "https://beui.dev/components/motion/flip-card" },
+    { "slug": "offsite", "name": "Offsite Button", "category": "motion", "page_url": "https://evil.example/x" }
+  ]
+}

@@ -1,0 +1,14 @@
+# affectUI
+
+## Docs
+
+- [Introduction](https://www.affectui.com/docs/introduction): what it is
+
+## Components
+
+- [Run Button](https://www.affectui.com/components/run-button): Starts an agent run (and stops it) (Free, Buttons)
+- [Agent Tree](https://www.affectui.com/components/agent-tree): Sub-agents as a live tree (Pro, Agents)
+
+## Screens
+
+- [Agent / Inbox](https://www.affectui.com/screens/agent-inbox): Everything waiting for you (Pro, App screens)
