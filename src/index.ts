@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { AwwwardsClient } from "./awwwards/client.js";
+import { Libraries } from "./libraries/library.js";
 import { createServer } from "./server.js";
 import { NAME, VERSION } from "./version.js";
 
@@ -12,8 +13,8 @@ if (major < 20) {
 
 // stdout is the MCP channel; all logging goes to stderr.
 const debug = process.env.DESIGN_INSPO_DEBUG === "1";
-const client = new AwwwardsClient({ log: debug ? (m) => console.error(`[${NAME}] ${m}`) : undefined });
-const { server, close } = createServer({ client });
+const log = debug ? (m: string) => console.error(`[${NAME}] ${m}`) : undefined;
+const { server, close } = createServer({ client: new AwwwardsClient({ log }), libraries: new Libraries(() => ({ log })) });
 
 const shutdown = async () => {
   await close().catch(() => undefined);

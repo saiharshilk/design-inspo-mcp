@@ -6,7 +6,10 @@ import { AWWWARDS_ORIGIN, AwwwardsClient } from "./awwwards/client.js";
 import { AWARD_KEYS, AWARDS, planListing, slugify, type AwardKey } from "./awwwards/filters.js";
 import { parseListing, parseSite, type SiteDetails } from "./awwwards/parsers.js";
 import { UserFacingError } from "./errors.js";
+import { LIBRARY_KEYS, interleave, matchesCategory, rankEntries, type CatalogEntry, type LibraryKey } from "./libraries/catalog.js";
+import { LIBRARIES, Libraries } from "./libraries/library.js";
 import {
+  COMPONENT_NOTE,
   DISCLAIMER,
   ORIGINALITY_RULES,
   UNTRUSTED_NOTE,
@@ -20,6 +23,7 @@ import { NAME, VERSION } from "./version.js";
 export interface ServerDeps {
   client?: AwwwardsClient;
   analyzer?: Analyzer;
+  libraries?: Libraries;
 }
 
 const json = (v: unknown) => JSON.stringify(v, null, 2);
@@ -58,12 +62,15 @@ function isAwwwardsSiteUrl(u: string): boolean {
 export function createServer(deps: ServerDeps = {}): { server: McpServer; close: () => Promise<void> } {
   const client = deps.client ?? new AwwwardsClient();
   const analyzer = deps.analyzer ?? new Analyzer();
+  const libraries = deps.libraries ?? new Libraries();
   const server = new McpServer(
     { name: NAME, version: VERSION },
     {
       instructions:
         "Finds award-winning sites on Awwwards and measures live sites for design evidence. " +
         "Use search_inspiration -> get_site -> analyze_site or design_brief. " +
+        "For UI components, animations, shaders and blocks from beUI, HorizonX, affectUI and OriginKit, " +
+        "use search_components -> get_component. " +
         UNTRUSTED_NOTE +
         " " +
         ORIGINALITY_RULES[0],
@@ -184,6 +191,7 @@ export function createServer(deps: ServerDeps = {}): { server: McpServer; close:
           );
         }
         checkUrlShape(url);
+        await libraries.assertRobotsAllow(url);
         const a = await analyzer.analyze(url);
         const summary = summarizeAnalysis(a);
         const content: CallToolResult["content"] = [
@@ -238,6 +246,7 @@ export function createServer(deps: ServerDeps = {}): { server: McpServer; close:
               live = site.liveUrl;
             }
             checkUrlShape(live);
+            await libraries.assertRobotsAllow(live);
             const a: SiteAnalysis = await analyzer.analyze(live);
             const summary = summarizeAnalysis(a);
             summaries.push(summary);
@@ -284,6 +293,109 @@ export function createServer(deps: ServerDeps = {}): { server: McpServer; close:
       }),
   );
 
+  // 5. search_components -------------------------------------------------------
+  server.registerTool(
+    "search_components",
+    {
+      title: "Search UI component libraries",
+      description:
+        "Search beUI, HorizonX, affectUI and OriginKit for UI components, animations, text effects, backgrounds, " +
+        "shaders, blocks, screens and templates. Returns name, page URL, description, free/paid and the official install " +
+        "command when the library publishes them. OriginKit and beUI React Native only publish names, so search those with short, " +
+        "concrete words (e.g. \"glow button\"). Call get_component on a result for its description and preview image.",
+      inputSchema: {
+        query: z.string().max(120).optional().describe('What to find, e.g. "magnetic button", "agent chat", "particle background"'),
+        libraries: z.array(z.enum(LIBRARY_KEYS)).min(1).max(4).optional().describe("Which libraries to search; default all four"),
+        category: z.string().max(60).optional().describe('e.g. "charts", "button", "loader", "screens", "react-native", "shaders", "icons" (HorizonX)'),
+        free_only: z.boolean().default(false).describe("Only items the library marks as free; drops items whose price is unknown"),
+        limit: z.number().int().min(1).max(40).default(12),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ query, libraries: picked, category, free_only, limit }) =>
+      safe(async () => {
+        const keys: LibraryKey[] = [...new Set(picked ?? LIBRARY_KEYS)];
+        // Different sites, so they can be read at the same time; each keeps its own 2 s limit.
+        const loaded = await Promise.allSettled(keys.map((k) => libraries.catalog(k, category)));
+        const lists: CatalogEntry[][] = [];
+        const searched: Record<string, unknown>[] = [];
+        const failures: { library: string; error: string }[] = [];
+        loaded.forEach((res, i) => {
+          const label = LIBRARIES[keys[i]!].label;
+          if (res.status === "rejected") {
+            failures.push({ library: label, error: (res.reason as Error)?.message ?? String(res.reason) });
+            return;
+          }
+          let found = res.value.entries;
+          if (category) found = found.filter((e) => matchesCategory(e, category));
+          if (free_only) found = found.filter((e) => e.free === true);
+          if (query) found = rankEntries(found, query);
+          lists.push(found);
+          searched.push({
+            library: label,
+            itemsInIndex: res.value.entries.length,
+            matches: found.length,
+            sources: res.value.sources,
+            licence: LIBRARIES[keys[i]!].licence,
+          });
+        });
+        if (searched.length === 0) {
+          throw new UserFacingError(`No library could be read: ${failures.map((f) => `${f.library}: ${f.error}`).join(" | ")}`);
+        }
+        const results = interleave(lists, limit).map(({ keywords: _unused, library, ...e }) => ({ library: LIBRARIES[library].label, ...e }));
+        const out = {
+          query,
+          category,
+          returned: results.length,
+          results,
+          searched,
+          failures,
+          note:
+            results.length === 0
+              ? "Nothing matched. Try fewer or simpler words, or drop the category or free_only filter."
+              : "nameFromUrl means the library's index has no title, so the name was derived from the URL. A missing 'free' means the index does not say. installVariants lists one command per variant; pick the one you need. Next: get_component(url).",
+          usage: COMPONENT_NOTE,
+          untrustedFields: ["results[].name", "results[].description"],
+          untrusted: UNTRUSTED_NOTE,
+          credit: DISCLAIMER,
+        };
+        return { content: [{ type: "text", text: json(out) }] };
+      }),
+  );
+
+  // 6. get_component -----------------------------------------------------------
+  server.registerTool(
+    "get_component",
+    {
+      title: "Get UI component details",
+      description:
+        "Details for one component page on beUI, HorizonX, affectUI or OriginKit: title, description, preview image URL, " +
+        "free/paid, official install command and licence notes. Does not return source code. To see it live, call analyze_site with the same URL.",
+      inputSchema: {
+        url: z.string().min(8).max(2048).describe("A url returned by search_components"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ url }) =>
+      safe(async () => {
+        const details = await libraries.details(url);
+        return {
+          content: [
+            {
+              type: "text",
+              text: json({
+                ...details,
+                usage: COMPONENT_NOTE,
+                untrustedFields: ["title", "description", "access"],
+                note: UNTRUSTED_NOTE,
+                credit: DISCLAIMER,
+              }),
+            },
+          ],
+        };
+      }),
+  );
+
   // Prompt: inspired_build ------------------------------------------------------
   server.registerPrompt(
     "inspired_build",
@@ -317,9 +429,10 @@ export function createServer(deps: ServerDeps = {}): { server: McpServer; close:
                 `1. Call search_inspiration with { ${filters.join(", ")}, limit: 12 }. If it returns too few results, drop the award filter, then the least important filter.`,
                 "2. Pick 3 results whose tags and awards fit the goal. Call get_site for each to read palette, tags and credits.",
                 "3. Call design_brief with the project description and those 3 Awwwards URLs (or live URLs).",
-                "4. Follow the brief's instructions: write an ORIGINAL design direction (concept, principles, typography, colour tokens, spacing, layout, motion with reduced-motion fallback, components, do-not-copy list, credits).",
-                "5. Build it in this codebase. Use your own copy, images (or clearly marked placeholders), icons and fonts with suitable licences.",
-                "6. Add a short 'Inspiration & credits' section to the README linking every Awwwards page and creator you used.",
+                "4. Call search_components for 2-3 interactions or effects the design needs (beUI, HorizonX, affectUI, OriginKit), and get_component for the best ones. Prefer free items unless the user has a licence.",
+                "5. Follow the brief's instructions: write an ORIGINAL design direction (concept, principles, typography, colour tokens, spacing, layout, motion with reduced-motion fallback, components, do-not-copy list, credits).",
+                "6. Build it in this codebase. Add library components only through their official install command, then restyle them to your own direction. Use your own copy, images (or clearly marked placeholders), icons and fonts with suitable licences.",
+                "7. Add a short 'Inspiration & credits' section to the README linking every Awwwards page, creator and component library you used.",
                 "",
                 "Rules:",
                 ...ORIGINALITY_RULES.map((r) => `- ${r}`),

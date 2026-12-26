@@ -6,7 +6,7 @@ export class UserFacingError extends Error {
   }
 }
 
-/** Awwwards refused us (403/429/challenge page). The client stops for the rest of the session. */
+/** A site refused us (403/429/challenge page). That site's client stops for the rest of the session. */
 export class BlockedError extends UserFacingError {
   constructor(message: string) {
     super(message);
@@ -15,8 +15,8 @@ export class BlockedError extends UserFacingError {
 }
 
 export class RobotsDisallowedError extends UserFacingError {
-  constructor(path: string) {
-    super(`robots.txt on awwwards.com disallows ${path}; not fetching it.`);
+  constructor(path: string, host = "awwwards.com") {
+    super(`robots.txt on ${host} disallows ${path}; not fetching it.`);
     this.name = "RobotsDisallowedError";
   }
 }
@@ -24,7 +24,7 @@ export class RobotsDisallowedError extends UserFacingError {
 export class ParseError extends UserFacingError {
   constructor(what: string, url: string) {
     super(
-      `Could not parse ${what} from ${url}. Awwwards may have changed its HTML. ` +
+      `Could not parse ${what} from ${url}. The site may have changed its format. ` +
         `No results were invented; please report this at the project's GitHub issues.`,
     );
     this.name = "ParseError";

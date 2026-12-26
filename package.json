@@ -1,6 +1,6 @@
 {
   "name": "design-inspo-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "MCP server that finds award-winning sites on Awwwards and turns them into design evidence for coding agents (unofficial).",
   "license": "MIT",
   "type": "module",
